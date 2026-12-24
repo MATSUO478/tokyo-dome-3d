@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>3D 会場ビューワー（日本版プロトタイプ）</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Three.js -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #0b1020;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+    /* 双眼鏡の丸いフレーム（黒枠）オーバーレイ */
+    #binocular-overlay {
+      background: radial-gradient(circle at center, transparent 42%, rgba(0, 0, 0, 0.88) 46%, #000 58%);
+      transition: opacity 0.35s ease;
+    }
+  </style>
+</head>
+<body class="text-white select-none">
+
+  <!-- 3D描画コンテナ -->
+  <div id="canvas-container" class="fixed inset-0 z-0"></div>
+
+  <!-- 双眼鏡オーバーレイ（12倍・14倍・16倍で表示） -->
+  <div id="binocular-overlay" class="fixed inset-0 z-[5] pointer-events-none opacity-0"></div>
+
+  <!-- 上部ヘッダー（会場切替・タイトル） -->
+  <header class="fixed top-0 left-0 right-0 z-10 p-3 sm:p-4 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+    <div class="pointer-events-auto bg-slate-900/75 backdrop-blur-md border border-white/15 rounded-2xl px-3.5 py-2 shadow-lg">
+      <div class="flex items-center gap-2">
+        <span class="inline-block w-2 h-2 rounded-full bg-sky-400 animate-pulse"></span>
+        <h1 class="text-xs sm:text-sm font-bold tracking-wide">STAGE VIEW 3D <span class="text-sky-300 text-[10px] font-normal ml-1">JAPAN PROTOTYPE</span></h1>
+      </div>
+      <p id="current-seat-label" class="text-[11px] text-slate-300 mt-0.5">全体俯瞰モード（下のボタンで座席視点へ移動）</p>
+    </div>
+
+    <!-- 会場セレクター -->
+    <div class="pointer-events-auto flex items-center gap-1.5 bg-slate-900/75 backdrop-blur-md border border-white/15 rounded-2xl p-1 shadow-lg">
+      <button data-venue="dome" class="venue-btn px-3 py-1.5 rounded-xl text-[11px] font-bold bg-sky-500 text-white transition">東京ドーム</button>
+      <button data-venue="arena" class="venue-btn px-3 py-1.5 rounded-xl text-[11px] font-bold text-slate-300 hover:text-white transition">アリーナ型</button>
+    </div>
+  </header>
+
+  <!-- 左側：席番ジャンプ（列・番号シミュレーター） -->
+  <div id="seat-finder" class="fixed left-3 sm:left-4 top-24 sm:top-20 z-10 w-44 sm:w-52 bg-slate-900/80 backdrop-blur-md border border-white/15 rounded-2xl p-2.5 shadow-lg">
+    <div class="text-[10px] font-bold text-sky-300 mb-1.5 flex items-center justify-between">
+      <span>席番で移動（ドーム目安）</span>
+    </div>
+    <div class="space-y-1.5 text-[11px]">
+      <select id="seat-area" class="w-full bg-slate-800 border border-white/10 rounded-lg px-2 py-1 text-white focus:outline-none focus:border-sky-400">
+        <option value="1f_c">1階 正面スタンド</option>
+        <option value="1f_3b">1階 3塁側（左）</option>
+        <option value="1f_1b">1階 1塁側（右）</option>
+        <option value="2f_c">2階 正面スタンド</option>
+        <option value="2f_3b">2階 3塁側（左）</option>
+        <option value="2f_1b">2階 1塁側（右）</option>
+      </select>
+      <div class="flex gap-1">
+        <input id="seat-row" type="number" min="1" max="47" value="20" placeholder="列" class="w-1/2 bg-slate-800 border border-white/10 rounded-lg px-2 py-1 text-white focus:outline-none focus:border-sky-400" />
+        <input id="seat-num" type="number" min="1" max="300" value="100" placeholder="番号" class="w-1/2 bg-slate-800 border border-white/10 rounded-lg px-2 py-1 text-white focus:outline-none focus:border-sky-400" />
+      </div>
+      <button id="seat-jump-btn" class="w-full py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-white font-bold transition">この席へ移動</button>
+    </div>
+  </div>
+
+  <!-- 右側：双眼鏡ズーム切替 -->
+  <div class="fixed right-3 sm:right-4 top-24 sm:top-20 z-10 flex flex-col gap-1.5 bg-slate-900/75 backdrop-blur-md border border-white/15 rounded-2xl p-1.5 shadow-lg">
+    <span class="text-[9px] text-slate-400 text-center font-bold tracking-wider">ZOOM</span>
+    <button data-fov="60" class="fov-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-white text-slate-900 transition">肉眼</button>
+    <button data-fov="16" class="fov-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-300 hover:text-white transition">10倍</button>
+    <button data-fov="13.3" class="fov-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-300 hover:text-white transition">12倍</button>
+    <button data-fov="11.4" class="fov-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-300 hover:text-white transition">14倍</button>
+    <button data-fov="10" class="fov-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-300 hover:text-white transition">16倍</button>
+  </div>
+
+  <!-- 下部：座席プリセット選択バー -->
+  <footer class="fixed bottom-0 left-0 right-0 z-10 p-3 sm:p-4 pointer-events-none">
+    <div class="pointer-events-auto max-w-3xl mx-auto bg-slate-900/80 backdrop-blur-md border border-white/15 rounded-2xl p-2.5 shadow-2xl">
+      <div class="flex items-center justify-between mb-2 px-1">
+        <span class="text-[11px] font-bold text-slate-200">座席ブロックを選んで視点をチェック</span>
+        <span class="text-[10px] text-slate-400 hidden sm:inline">ドラッグ / スワイプで首振り（周囲を見渡せます）</span>
+      </div>
+      <div id="seat-buttons" class="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+        <!-- JSでボタン生成 -->
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // ====== 基本セットアップ ======
+    const container = document.getElementById('canvas-container');
+    const seatLabel = document.getElementById('current-seat-label');
+    const seatButtonsEl = document.getElementById('seat-buttons');
+
+    let scene, camera, renderer;
+    let venueGroup;
+    let currentVenue = 'dome';
+
+    // カメラ補間用のターゲット
+    const targetCamPos = new THREE.Vector3(0, 34, 48);
+    const targetLookAt = new THREE.Vector3(0, 2, -10);
+    const currentLookAt = new THREE.Vector3(0, 2, -10);
+    let targetFov = 60;
+
+    // マウス・タッチでの首振り（ヨー・ピッチ）制御
+    let isDragging = false;
+    let prevX = 0;
+    let prevY = 0;
+    let yawOffset = 0;
+    let pitchOffset = 0;
+    let isSeatMode = false;
+
+    // 座席プリセット定義
+    const SEAT_PRESETS = {
+      arena: [
+        { id: 'overview', name: '全体俯瞰', desc: '会場全体の配置', pos: [0, 24, 34], look: [0, 2, -6], fov: 60, seatMode: false },
+        { id: 'a_front', name: 'アリーナ前方', desc: 'Aブロック 3列目相当', pos: [0, 1.8, -5.5], look: [0, 2.2, -16], fov: 60, seatMode: true },
+        { id: 'center', name: 'センステ横', desc: 'Bブロック センステ至近', pos: [8.5, 1.8, -1.5], look: [0, 2.0, -3], fov: 60, seatMode: true },
+        { id: 'stand_l', name: 'スタンド1F 左', desc: '1階 8列目相当（上手側）', pos: [-16, 6.2, 6], look: [0, 2.0, -10], fov: 60, seatMode: true },
+        { id: 'stand_c', name: 'スタンド1F 正面', desc: '1階 12列目相当（正面）', pos: [0, 7.5, 19], look: [0, 2.0, -10], fov: 60, seatMode: true },
+        { id: 'stand_u', name: 'スタンド上部', desc: '3階 天井席相当', pos: [0, 15.5, 25], look: [0, 2.0, -8], fov: 60, seatMode: true }
+      ],
+      dome: [
+        { id: 'overview', name: '全体俯瞰', desc: '東京ドーム（左:A・中央:B・右:C・後:D）', pos: [0, 44, 62], look: [0, 2, -6], fov: 60, seatMode: false },
+        { id: 'b_front', name: 'Bブロック前方', desc: 'B1〜B9相当（メンステ至近・花道内側）', pos: [0, 1.8, -14.5], look: [0, 3.0, -24], fov: 60, seatMode: true },
+        { id: 'b_center', name: 'Bブロックセンステ', desc: 'B19〜B26相当（センステ・コの字花道すぐ後ろ）', pos: [0, 1.8, -1.5], look: [0, 2.2, 6], fov: 60, seatMode: true },
+        { id: 'a_side', name: 'Aブロック（左）', desc: 'A1〜A12相当（ステージ向かって左・花道外側）', pos: [-19, 1.8, -10], look: [0, 2.5, -18], fov: 60, seatMode: true },
+        { id: 'c_side', name: 'Cブロック（右）', desc: 'C1〜C12相当（ステージ向かって右・花道外側）', pos: [19, 1.8, -10], look: [0, 2.5, -18], fov: 60, seatMode: true },
+        { id: 'd_front', name: 'Dブロック前方', desc: 'D1〜D9相当（センステ後方・バクステ前方）', pos: [0, 1.8, 12.5], look: [0, 2.2, 4], fov: 60, seatMode: true },
+        { id: 'stand_3b', name: '1階 3塁側(左)', desc: '1階スタンド側面（ステージ向かって左・やや見切れ寄り）', pos: [-38, 11.5, 4], look: [0, 2.5, -14], fov: 60, seatMode: true },
+        { id: 'stand_1b', name: '1階 1塁側(右)', desc: '1階スタンド側面（ステージ向かって右・やや見切れ寄り）', pos: [38, 11.5, 4], look: [0, 2.5, -14], fov: 60, seatMode: true },
+        { id: 'stand_1c', name: '1階 正面', desc: '1階スタンド正面（バクステD19後方・遠め）', pos: [0, 12.5, 46], look: [0, 2.5, -10], fov: 60, seatMode: true },
+        { id: 'stand_2_3b', name: '2階 3塁側(左)', desc: '2階スタンド側面（高さと角度がある見下ろし）', pos: [-43, 27.0, 6], look: [0, 2.5, -12], fov: 60, seatMode: true },
+        { id: 'stand_2_1b', name: '2階 1塁側(右)', desc: '2階スタンド側面（高さと角度がある見下ろし）', pos: [43, 27.0, 6], look: [0, 2.5, -12], fov: 60, seatMode: true },
+        { id: 'stand_top', name: '2階 天井席', desc: '2階スタンド（天井席）からのリアルな遠さ', pos: [0, 29.0, 52], look: [0, 2.5, -10], fov: 60, seatMode: true }
+      ]
+    };
+
+    function init() {
+      // Three.js シーン・カメラ・レンダラーの初期化
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x0b1020);
+      scene.fog = new THREE.FogExp2(0x0b1020, 0.008);
+
+      camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 300);
+      camera.position.copy(targetCamPos);
+
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      container.appendChild(renderer.domElement);
+
+      // 照明
+      const ambientLight = new THREE.AmbientLight(0xffffff, 0.65);
+      scene.add(ambientLight);
+
+      const dirLight = new THREE.DirectionalLight(0xffffff, 0.9);
+      dirLight.position.set(20, 45, 30);
+      scene.add(dirLight);
+
+      const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.5);
+      rimLight.position.set(-25, 20, -30);
+      scene.add(rimLight);
+
+      // 会場グループ作成 & 初回描画
+      venueGroup = new THREE.Group();
+      scene.add(venueGroup);
+
+      buildVenue(currentVenue);
+      renderSeatButtons(currentVenue);
+      moveToPreset(SEAT_PRESETS[currentVenue][0]);
+      bindEvents();
+      animate();
+    }
+
+    function buildVenue(type) {
+      // 既存のオブジェクトをクリア
+      while (venueGroup.children.length > 0) {
+        venueGroup.remove(venueGroup.children[0]);
+      }
+
+      const scale = type === 'dome' ? 1.25 : 1.0;
+
+      // 床面（落ち着いたダークチャコール）
+      const floorGeo = new THREE.CircleGeometry(type === 'dome' ? 52 : 34, 64);
+      const floorMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.92, metalness: 0.05 });
+      const floor = new THREE.Mesh(floorGeo, floorMat);
+      floor.rotation.x = -Math.PI / 2;
+      venueGroup.add(floor);
+
+      // メインステージ（マットな黒〜ダークグレーで引き締め）
+      const mainStageZ = -16 * scale;
+      const stageMat = new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.55, metalness: 0.15 });
+      const stageEdgeMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.4, metalness: 0.3 });
+
+      if (type === 'dome') {
+        // 横長のウイング（ベース）
+        const wingGeo = new THREE.BoxGeometry(28 * scale, 1.5, 4.2 * scale);
+        const wing = new THREE.Mesh(wingGeo, stageMat);
+        wing.position.set(0, 0.75, mainStageZ - 1.5);
+        venueGroup.add(wing);
+
+        // 3連半円（中央・左・右）
+        const scallopGeoC = new THREE.CylinderGeometry(4.2 * scale, 4.2 * scale, 1.55, 36);
+        const scallopC = new THREE.Mesh(scallopGeoC, stageMat);
+        scallopC.position.set(0, 0.78, mainStageZ + 1.0);
+        venueGroup.add(scallopC);
+
+        const scallopGeoS = new THREE.CylinderGeometry(3.2 * scale, 3.2 * scale, 1.55, 36);
+        const scallopL = new THREE.Mesh(scallopGeoS, stageMat);
+        scallopL.position.set(-7.5 * scale, 0.78, mainStageZ + 0.6);
+        venueGroup.add(scallopL);
+
+        const scallopR = new THREE.Mesh(scallopGeoS, stageMat);
+        scallopR.position.set(7.5 * scale, 0.78, mainStageZ + 0.6);
+        venueGroup.add(scallopR);
+
+        // コの字型の花道（左右サイド＋センステ横ライン）
+        const sideWalkGeo = new THREE.BoxGeometry(1.6, 1.35, 21 * scale);
+        const leftWalk = new THREE.Mesh(sideWalkGeo, stageMat);
+        leftWalk.position.set(-10.5 * scale, 0.68, mainStageZ + 11.5 * scale);
+        venueGroup.add(leftWalk);
+
+        const rightWalk = new THREE.Mesh(sideWalkGeo, stageMat);
+        rightWalk.position.set(10.5 * scale, 0.68, mainStageZ + 11.5 * scale);
+        venueGroup.add(rightWalk);
+
+        const crossWalkGeo = new THREE.BoxGeometry(21 * scale + 1.6, 1.35, 1.6);
+        const crossWalk = new THREE.Mesh(crossWalkGeo, stageMat);
+        crossWalk.position.set(0, 0.68, mainStageZ + 22 * scale);
+        venueGroup.add(crossWalk);
+
+        // 円形センターステージ（落ち着いたスレート＋細い発光リング）
+        const centerStageGeo = new THREE.CylinderGeometry(4.4 * scale, 4.4 * scale, 1.4, 40);
+        const centerStage = new THREE.Mesh(centerStageGeo, stageMat);
+        centerStage.position.set(0, 0.7, mainStageZ + 22 * scale);
+        venueGroup.add(centerStage);
+
+        const ringGeo = new THREE.RingGeometry(4.2 * scale, 4.4 * scale, 40);
+        const ringMat = new THREE.MeshBasicMaterial({ color: 0x94a3b8, side: THREE.DoubleSide });
+        const ring = new THREE.Mesh(ringGeo, ringMat);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(0, 1.42, mainStageZ + 22 * scale);
+        venueGroup.add(ring);
+
+        // バックステージ（D19前方のカプセル型）
+        const backStageGeo = new THREE.BoxGeometry(6.5 * scale, 1.35, 2.8 * scale);
+        const backStage = new THREE.Mesh(backStageGeo, stageMat);
+        backStage.position.set(0, 0.68, mainStageZ + 33 * scale);
+        venueGroup.add(backStage);
+
+        const bsCapGeo = new THREE.CylinderGeometry(1.4 * scale, 1.4 * scale, 1.35, 24);
+        const bsCapL = new THREE.Mesh(bsCapGeo, stageMat);
+        bsCapL.position.set(-3.25 * scale, 0.68, mainStageZ + 33 * scale);
+        venueGroup.add(bsCapL);
+        const bsCapR = new THREE.Mesh(bsCapGeo, stageMat);
+        bsCapR.position.set(3.25 * scale, 0.68, mainStageZ + 33 * scale);
+        venueGroup.add(bsCapR);
+      } else {
+        const stageGeo = new THREE.BoxGeometry(18 * scale, 1.55, 7 * scale);
+        const mainStage = new THREE.Mesh(stageGeo, stageMat);
+        mainStage.position.set(0, 0.78, mainStageZ);
+        venueGroup.add(mainStage);
+
+        // 花道
+        const walkwayGeo = new THREE.BoxGeometry(2.2, 1.35, 14 * scale);
+        const walkway = new THREE.Mesh(walkwayGeo, stageMat);
+        walkway.position.set(0, 0.68, mainStageZ + 10 * scale);
+        venueGroup.add(walkway);
+
+        // センターステージ
+        const centerStageGeo = new THREE.CylinderGeometry(4.2, 4.2, 1.4, 36);
+        const centerStage = new THREE.Mesh(centerStageGeo, stageMat);
+        centerStage.position.set(0, 0.7, mainStageZ + 14 * scale);
+        venueGroup.add(centerStage);
+      }
+
+      // 大型LEDスクリーン（落ち着いたダークモニター風）
+      const screenGeo = new THREE.BoxGeometry(16 * scale, 7.5 * (type === 'dome' ? 1.15 : 1), 0.35);
+      const screen = new THREE.Mesh(screenGeo, stageEdgeMat);
+      screen.position.set(0, 5.2 * (type === 'dome' ? 1.1 : 1), mainStageZ - 3.3 * scale);
+      venueGroup.add(screen);
+
+      const screenInnerGeo = new THREE.BoxGeometry(15.2 * scale, 6.7 * (type === 'dome' ? 1.15 : 1), 0.4);
+      const screenInnerMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, emissive: 0x0f172a, roughness: 0.3 });
+      const screenInner = new THREE.Mesh(screenInnerGeo, screenInnerMat);
+      screenInner.position.copy(screen.position);
+      venueGroup.add(screenInner);
+
+      // 人型シルエット作成関数（身長約1.75mの距離感目安）
+      function createPersonSilhouette(x, y, z) {
+        const person = new THREE.Group();
+        const mat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4, metalness: 0.1 });
+
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 16), mat);
+        head.position.y = 1.62;
+        person.add(head);
+
+        const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.14, 0.62, 12), mat);
+        torso.position.y = 1.15;
+        person.add(torso);
+
+        const legGeo = new THREE.CylinderGeometry(0.065, 0.055, 0.82, 10);
+        const legL = new THREE.Mesh(legGeo, mat);
+        legL.position.set(-0.08, 0.41, 0);
+        person.add(legL);
+
+        const legR = new THREE.Mesh(legGeo, mat);
+        legR.position.set(0.08, 0.41, 0);
+        person.add(legR);
+
+        person.position.set(x, y, z);
+        return person;
+      }
+
+      // ステージ上のシルエット（控えめなモノトーンで配置）
+      if (type === 'dome') {
+        venueGroup.add(createPersonSilhouette(0, 1.4, mainStageZ + 22 * scale));
+        venueGroup.add(createPersonSilhouette(-1.8, 1.55, mainStageZ + 1.2));
+        venueGroup.add(createPersonSilhouette(1.8, 1.55, mainStageZ + 1.2));
+      } else {
+        venueGroup.add(createPersonSilhouette(0, 1.4, mainStageZ + 14 * scale));
+        venueGroup.add(createPersonSilhouette(-1.6, 1.55, mainStageZ + 1.2));
+        venueGroup.add(createPersonSilhouette(1.6, 1.55, mainStageZ + 1.2));
+      }
+
+      // アリーナ座席ブロック（案内図準拠：左=A、中央=B、右=C、後=D／落ち着いたスレートカラー）
+      if (type === 'dome') {
+        const blockMatB = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85, transparent: true, opacity: 0.85 });
+        const blockMatAC = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.85, transparent: true, opacity: 0.78 });
+        const blockMatD = new THREE.MeshStandardMaterial({ color: 0x3f3f46, roughness: 0.85, transparent: true, opacity: 0.82 });
+
+        // Bブロック（コの字花道の内側）
+        const bZone = new THREE.Mesh(new THREE.BoxGeometry(17.5 * scale, 0.25, 14.5 * scale), blockMatB);
+        bZone.position.set(0, 0.13, mainStageZ + 11.5 * scale);
+        venueGroup.add(bZone);
+
+        // Aブロック（向かって左側）
+        const aZone = new THREE.Mesh(new THREE.BoxGeometry(6.8 * scale, 0.25, 14.5 * scale), blockMatAC);
+        aZone.position.set(-16 * scale, 0.13, mainStageZ + 11.5 * scale);
+        venueGroup.add(aZone);
+
+        // Cブロック（向かって右側）
+        const cZone = new THREE.Mesh(new THREE.BoxGeometry(6.8 * scale, 0.25, 14.5 * scale), blockMatAC);
+        cZone.position.set(16 * scale, 0.13, mainStageZ + 11.5 * scale);
+        venueGroup.add(cZone);
+
+        // Dブロック（センステ〜バクステ間）
+        const dZone = new THREE.Mesh(new THREE.BoxGeometry(15 * scale, 0.25, 8 * scale), blockMatD);
+        dZone.position.set(0, 0.13, mainStageZ + 28 * scale);
+        venueGroup.add(dZone);
+      } else {
+        const dotPositions = [];
+        for (let x = -11 * scale; x <= 11 * scale; x += 2.2) {
+          for (let z = mainStageZ + 6 * scale; z <= 12 * scale; z += 2.2) {
+            if (Math.abs(x) < 3.5 && z < mainStageZ + 18 * scale) continue;
+            dotPositions.push(x, 0.9, z);
+          }
+        }
+        const dotsGeo = new THREE.BufferGeometry();
+        dotsGeo.setAttribute('position', new THREE.Float32BufferAttribute(dotPositions, 3));
+        const dotsMat = new THREE.PointsMaterial({ color: 0x94a3b8, size: 0.4, transparent: true, opacity: 0.6 });
+        venueGroup.add(new THREE.Points(dotsGeo, dotsMat));
+      }
+    }
+
+    function renderSeatButtons(venueKey) {
+      seatButtonsEl.innerHTML = '';
+      const presets = SEAT_PRESETS[venueKey];
+      presets.forEach((p, idx) => {
+        const btn = document.createElement('button');
+        btn.className = `px-2 py-2 rounded-xl text-[11px] font-bold transition border ${
+          idx === 0
+            ? 'bg-sky-500 border-sky-400 text-white shadow-md'
+            : 'bg-slate-800/90 border-white/10 text-slate-200 hover:bg-slate-700'
+        }`;
+        btn.textContent = p.name;
+        btn.addEventListener('click', () => {
+          moveToPreset(p);
+          Array.from(seatButtonsEl.children).forEach(b => {
+            b.className = 'px-2 py-2 rounded-xl text-[11px] font-bold transition border bg-slate-800/90 border-white/10 text-slate-200 hover:bg-slate-700';
+          });
+          btn.className = 'px-2 py-2 rounded-xl text-[11px] font-bold transition border bg-sky-500 border-sky-400 text-white shadow-md';
+        });
+        seatButtonsEl.appendChild(btn);
+      });
+    }
+
+    function moveToPreset(preset) {
+      targetCamPos.set(...preset.pos);
+      targetLookAt.set(...preset.look);
+      isSeatMode = preset.seatMode;
+      yawOffset = 0;
+      pitchOffset = 0;
+      seatLabel.textContent = `${preset.name}（${preset.desc}）`;
+    }
+
+    function bindEvents() {
+      // リサイズ対応
+      window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+
+      // 会場切替ボタン
+      document.querySelectorAll('.venue-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const v = btn.dataset.venue;
+          if (v === currentVenue) return;
+          currentVenue = v;
+          document.querySelectorAll('.venue-btn').forEach(b => {
+            b.className = 'venue-btn px-3 py-1.5 rounded-xl text-[11px] font-bold text-slate-300 hover:text-white transition';
+          });
+          btn.className = 'venue-btn px-3 py-1.5 rounded-xl text-[11px] font-bold bg-sky-500 text-white transition';
+          buildVenue(v);
+          renderSeatButtons(v);
+          moveToPreset(SEAT_PRESETS[v][0]);
+        });
+      });
+
+      // 双眼鏡ズーム（FOV）切替
+      const binoOverlay = document.getElementById('binocular-overlay');
+      document.querySelectorAll('.fov-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          targetFov = Number(btn.dataset.fov);
+          // 12倍・14倍・16倍（FOV <= 13.3）で双眼鏡の丸いフレームをうっすら表示
+          if (targetFov <= 13.3) {
+            binoOverlay.style.opacity = '1';
+          } else {
+            binoOverlay.style.opacity = '0';
+          }
+          document.querySelectorAll('.fov-btn').forEach(b => {
+            b.className = 'fov-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-300 hover:text-white transition';
+          });
+          btn.className = 'fov-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-white text-slate-900 transition';
+        });
+      });
+
+      // 席番（エリア・列・番号）ジャンプ
+      document.getElementById('seat-jump-btn').addEventListener('click', () => {
+        if (currentVenue !== 'dome') return;
+        const area = document.getElementById('seat-area').value;
+        const row = Math.max(1, Math.min(47, Number(document.getElementById('seat-row').value) || 1));
+        const num = Math.max(1, Math.min(300, Number(document.getElementById('seat-num').value) || 100));
+
+        const is2F = area.startsWith('2f');
+        const maxRow = is2F ? 16 : 47;
+        const rowRatio = Math.min(1, (row - 1) / Math.max(1, maxRow - 1));
+        const numRatio = (num - 150) / 150; // -1〜+1
+
+        let x = 0, y = is2F ? 22 + rowRatio * 10 : 5 + rowRatio * 12, z = 40;
+        if (area.endsWith('_c')) {
+          x = numRatio * 24;
+          z = (is2F ? 46 : 40) + rowRatio * 8;
+        } else if (area.endsWith('_3b')) {
+          x = -((is2F ? 39 : 34) + rowRatio * 7);
+          z = -8 + numRatio * 20;
+        } else if (area.endsWith('_1b')) {
+          x = (is2F ? 39 : 34) + rowRatio * 7;
+          z = -8 + numRatio * 20;
+        }
+
+        moveToPreset({
+          name: `${is2F ? '2階' : '1階'} ${row}列 ${num}番`,
+          desc: '入力した席番のおおよその目安位置',
+          pos: [x, y, z],
+          look: [0, 2.5, -12],
+          fov: targetFov,
+          seatMode: true
+        });
+      });
+
+      // マウス・タッチで視点の首振り
+      const onPointerDown = (x, y) => {
+        isDragging = true;
+        prevX = x;
+        prevY = y;
+      };
+      const onPointerMove = (x, y) => {
+        if (!isDragging) return;
+        const dx = x - prevX;
+        const dy = y - prevY;
+        prevX = x;
+        prevY = y;
+        const sensitivity = isSeatMode ? 0.004 : 0.006;
+        yawOffset = Math.max(-1.1, Math.min(1.1, yawOffset - dx * sensitivity));
+        pitchOffset = Math.max(-0.45, Math.min(0.45, pitchOffset - dy * sensitivity));
+      };
+      const onPointerUp = () => { isDragging = false; };
+
+      const dom = renderer.domElement;
+      dom.addEventListener('mousedown', e => onPointerDown(e.clientX, e.clientY));
+      window.addEventListener('mousemove', e => onPointerMove(e.clientX, e.clientY));
+      window.addEventListener('mouseup', onPointerUp);
+
+      dom.addEventListener('touchstart', e => {
+        if (e.touches.length === 1) onPointerDown(e.touches[0].clientX, e.touches[0].clientY);
+      }, { passive: true });
+      dom.addEventListener('touchmove', e => {
+        if (e.touches.length === 1) onPointerMove(e.touches[0].clientX, e.touches[0].clientY);
+      }, { passive: true });
+      dom.addEventListener('touchend', onPointerUp);
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      // スムーズなカメラ移動
+      camera.position.lerp(targetCamPos, 0.07);
+      currentLookAt.lerp(targetLookAt, 0.07);
+
+      // 首振りオフセットを適用
+      const dir = new THREE.Vector3().subVectors(currentLookAt, camera.position);
+      const dist = dir.length();
+      const baseYaw = Math.atan2(dir.x, dir.z);
+      const basePitch = Math.asin(Math.max(-1, Math.min(1, dir.y / (dist || 1))));
+
+      const finalYaw = baseYaw + yawOffset;
+      const finalPitch = Math.max(-1.2, Math.min(1.2, basePitch + pitchOffset));
+
+      const lookPos = new THREE.Vector3(
+        camera.position.x + Math.sin(finalYaw) * Math.cos(finalPitch) * dist,
+        camera.position.y + Math.sin(finalPitch) * dist,
+        camera.position.z + Math.cos(finalYaw) * Math.cos(finalPitch) * dist
+      );
+      camera.lookAt(lookPos);
+
+      // スムーズなズーム（FOV補間）
+      if (Math.abs(camera.fov - targetFov) > 0.05) {
+        camera.fov += (targetFov - camera.fov) * 0.1;
+        camera.updateProjectionMatrix();
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    window.onload = init;
+  </script>
+</body>
+</html>
